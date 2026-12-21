@@ -17,7 +17,10 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from gi.repository import Gtk
+import os
+from pathlib import Path
+
+from gi.repository import GdkPixbuf, Gio, GLib, Gtk
 from gi.repository import GObject
 
 import pyfiglet
@@ -106,6 +109,10 @@ class Text(Tool):
         self.insert_text_signal = self.text_entry_buffer.connect("insert-text", self.on_text_inserted)
         self.text_entry_buffer.connect_after("changed", self.preview_text)
         self.enter_button.connect("activated", self.insert_text)
+        if os.environ.get("ASCII_DRAW_GENERATOR"):
+            generate = builder.get_object("generate_row")
+            generate.connect("activated", self.generate_text)
+            generate.set_visible(True)
         self.text_entry_buffer.bind_property("text", self, "text")
         self.transparent_check.bind_property("active", self, "transparent")
         self.vertical_check.connect("notify::active", self.preview_text)
@@ -116,6 +123,94 @@ class Text(Tool):
         self.font_select_button.connect("clicked", self.select_font_selection)
 
         self._sidebar.bind_property("visible", self, "active")
+
+    @staticmethod
+    def image_to_text(path, columns, rows):
+        """Fit a bitmap to the canvas, accounting for 12 by 24 pixel cells."""
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+            path, min(columns, 160), min(rows, 80) * 2, True)
+        width = pixbuf.get_width()
+        height = max(1, round(pixbuf.get_height() / 2))
+        pixbuf = pixbuf.scale_simple(width, height, GdkPixbuf.InterpType.BILINEAR)
+        pixels = pixbuf.get_pixels()
+        channels = pixbuf.get_n_channels()
+        ramp = "@%#*+=-:. "
+        lines = []
+        for y in range(height):
+            line = []
+            for x in range(width):
+                offset = y * pixbuf.get_rowstride() + x * channels
+                red, green, blue = pixels[offset:offset + 3]
+                light = (299 * red + 587 * green + 114 * blue) // 1000
+                if channels == 4:
+                    light = 255 - (255 - light) * pixels[offset + 3] // 255
+                line.append(ramp[round(light * (len(ramp) - 1) / 255)])
+            lines.append("".join(line))
+        return "\n".join(lines)
+
+    def generate_text(self, row):
+        """Preview a generated bitmap as editable text. Enter commits it."""
+        if not row.get_sensitive():
+            return
+
+        def alert(message):
+            if row.get_root():
+                Gtk.AlertDialog(message=message).show(row.get_root())
+
+        def ready():
+            if self.text_entry_buffer.get_char_count():
+                alert(_("Clear the text field before importing an image."))
+                return False
+            if self.selected_font != "Normal" or self.vertical_check.get_active():
+                alert(_("Choose the Normal font and horizontal text first."))
+                return False
+            return True
+
+        if not ready():
+            return
+        script = Path(os.environ.get("ASCII_DRAW_GENERATOR", ""))
+        error = _("Could not load the generated image.")
+        row.set_sensitive(False)
+
+        def finished(child, result):
+            row.set_sensitive(True)
+            if not row.get_root():
+                return
+            try:
+                ok, stdout, _stderr = child.communicate_utf8_finish(result)
+                if not ok or not child.get_successful():
+                    alert(error)
+                    return
+                if stdout.strip() and not self._active:
+                    alert(_("Text tool closed. The image remains in the generator folder."))
+                    return
+                if not stdout.strip() or not ready():
+                    return
+                path = Path(stdout.strip())
+                if (not path.is_absolute() or path.parent != script.parent
+                        or path.is_symlink() or not path.is_file()
+                        or path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp")):
+                    alert(error)
+                    return
+                text = self.image_to_text(str(path), *self.canvas.get_canvas_size())
+            except (GLib.Error, ValueError, OSError):
+                alert(error)
+                return
+            self.text_entry_buffer.set_text(text)
+            if self._active:
+                self.preview_text()
+
+        try:
+            if not script.is_absolute() or not script.is_file():
+                raise ValueError()
+            flags = Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
+            launcher = Gio.SubprocessLauncher.new(flags)
+            launcher.set_cwd(str(script.parent))
+            child = launcher.spawnv(["python3", "-I", "-X", "utf8", str(script)])
+            child.communicate_utf8_async(None, None, finished)
+        except (GLib.Error, ValueError, OSError):
+            row.set_sensitive(True)
+            alert(error)
 
     def set_selected_font(self, value):
         self.selected_font = value

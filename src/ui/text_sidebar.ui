@@ -73,6 +73,12 @@
                     <property name="css-classes">boxed-list</property>
                     <property name="selection-mode">none</property>
                     <child>
+                      <object class="AdwButtonRow" id="generate_row">
+                        <property name="title" translatable="yes">Generate from Image…</property>
+                        <property name="visible">false</property>
+                      </object>
+                    </child>
+                    <child>
                       <object class="AdwButtonRow" id="enter_button">
                         <property name="title" translatable="yes">Enter</property>
                         <style>
